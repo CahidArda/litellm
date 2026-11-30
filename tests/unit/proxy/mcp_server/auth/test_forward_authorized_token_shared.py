@@ -157,7 +157,7 @@ class TestSharedMcpAudienceFiltering:
                 "headers": [(b"authorization", b"Bearer fake.jwt.token")],
             }
         )
-        captured_audiences: list[list[str] | None] = []
+        captured_audiences: Final[list[list[str] | None]] = []
 
         async def _fake_authorize(
             _settings: object,
