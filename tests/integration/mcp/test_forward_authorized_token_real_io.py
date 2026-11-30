@@ -186,7 +186,6 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
         patch("litellm.proxy.auth.user_api_key_auth.run_centralized_common_checks", new=AsyncMock()),
         patch("litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.read_request_body", new=AsyncMock(return_value={})),
     ):
-        # 1. Valid JWT passes gateway admission against real JWKS + billing audience + roles scope -> forwarded byte-for-byte.
         admitted_auth: Final = await MCPRequestHandler.admit_forward_authorized_token_bearer(
             authorization_value=f"Bearer {valid_jwt}",
             litellm_api_key="",
@@ -200,7 +199,6 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
             should_strip_caller_authorization(billing_server, {"authorization": f"Bearer {valid_jwt}"}, admitted_auth)
             is False
         )
-        # Cross-server forwarding guard: admitted auth for billing MUST strip on erp.
         assert (
             should_strip_caller_authorization(erp_server, {"authorization": f"Bearer {valid_jwt}"}, admitted_auth)
             is True
@@ -218,13 +216,11 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
 
         assert len(local_servers.upstream_requests) == 3
 
-        # 2. Same server with forward_authorized_token=False strips Authorization.
         assert (
             should_strip_caller_authorization(billing_disabled, {"authorization": f"Bearer {valid_jwt}"}, admitted_auth)
             is True
         )
 
-        # 3. Wrong audience fails closed in gateway admission on /mcp/billing (and valid_jwt fails on /mcp/erp).
         with pytest.raises(HTTPException) as wrong_aud_exc:
             await MCPRequestHandler.admit_forward_authorized_token_bearer(
                 authorization_value=f"Bearer {wrong_aud_jwt}",
@@ -245,7 +241,6 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
             )
         assert cross_server_exc.value.status_code == 401
 
-        # 4. Missing required scope raises 403 insufficient_scope in gateway admission.
         with pytest.raises(HTTPException) as scope_exc:
             await MCPRequestHandler.admit_forward_authorized_token_bearer(
                 authorization_value=f"Bearer {missing_scope_jwt}",
@@ -257,12 +252,10 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
         assert scope_exc.value.status_code == 403
         assert scope_exc.value.detail["error"] == "insufficient_scope"
 
-        # 5. Virtual key sk-... is ALWAYS stripped, even if marker is set.
         assert (
             should_strip_caller_authorization(
                 billing_server, {"authorization": "Bearer sk-test-fake-key"}, admitted_auth
             )
             is True
         )
-        # 6. No rejected case called upstream (still exactly 3 calls).
         assert len(local_servers.upstream_requests) == 3
