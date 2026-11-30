@@ -160,9 +160,17 @@ class TestSharedMcpAudienceFiltering:
         captured_audiences: list[list[str] | None] = []
 
         async def _fake_authorize(
-            _settings: object, _token: str, _route: str, _method: str, **kwargs: object
+            _settings: object,
+            _token: str,
+            _route: str,
+            _method: str,
+            *,
+            headers: object = None,
+            provisioning: bool = False,
+            audience: list[str] | None = None,
         ) -> dict[str, object]:
-            captured_audiences.append(kwargs.get("audience"))  # type: ignore[arg-type]
+            del headers, provisioning
+            captured_audiences.append(audience)
             return {
                 "jwt_claims": {
                     "sub": "agent-1",
@@ -277,3 +285,63 @@ class TestSharedMcpAudienceFiltering:
             )
 
         assert exc_info.value.status_code == 403
+
+    def test_shared_targets_filter_by_client_ip_and_strip_audience_whitespace(self) -> None:
+        internal_srv: Final = _make_server(
+            server_id="srv-internal",
+            alias="internal",
+            accepted_audiences=["  api://shared-mcp  "],
+        )
+        public_srv: Final = _make_server(
+            server_id="srv-public",
+            alias="public",
+            accepted_audiences=[" api://shared-mcp "],
+        )
+        registry: Final = {internal_srv.server_id: internal_srv, public_srv.server_id: public_srv}
+        with (
+            patch.object(MCPRequestHandler, "_unverified_jwt_audiences", return_value=frozenset({"api://shared-mcp"})),
+            patch(
+                "litellm.proxy.mcp_server.mcp_server_manager.global_mcp_server_manager.get_registry",
+                return_value=registry,
+            ),
+            patch(
+                "litellm.proxy.mcp_server.mcp_server_manager.global_mcp_server_manager.is_server_accessible_from_ip",
+                side_effect=lambda server, client_ip: server.server_id != "srv-internal" or client_ip == "10.0.0.5",
+            ),
+        ):
+            external_targets: Final = MCPRequestHandler._forward_authorized_token_targets(
+                path="/mcp",
+                mcp_servers=None,
+                client_ip="203.0.113.10",
+                authorization_value="Bearer fake.jwt.token",
+            )
+            internal_targets: Final = MCPRequestHandler._forward_authorized_token_targets(
+                path="/mcp",
+                mcp_servers=None,
+                client_ip="10.0.0.5",
+                authorization_value="Bearer fake.jwt.token",
+            )
+        assert [s.server_id for s in external_targets] == ["srv-public"]
+        assert {s.server_id for s in internal_targets} == {"srv-internal", "srv-public"}
+
+    @pytest.mark.asyncio
+    async def test_get_allowed_mcp_servers_applies_forward_scope_to_managed_agent(self) -> None:
+        manager: Final = MCPServerManager()
+        auth: Final = UserAPIKeyAuth(user_id="agent-1").model_copy(
+            update={
+                "mcp_forwards_caller_authorization": True,
+                "mcp_authorized_forward_server_ids": ("srv-billing",),
+            }
+        )
+        with (
+            patch(
+                "litellm.proxy.mcp_server.mcp_server_manager.managed_agent_policy",
+                return_value=object(),
+            ),
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.MCPRequestHandler.get_allowed_mcp_servers",
+                new=AsyncMock(return_value=["srv-billing", "srv-erp"]),
+            ),
+        ):
+            allowed: Final = await manager.get_allowed_mcp_servers(user_api_key_auth=auth)
+        assert allowed == ["srv-billing"]

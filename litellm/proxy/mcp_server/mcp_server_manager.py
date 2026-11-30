@@ -1314,11 +1314,12 @@ def should_strip_caller_authorization(
       the upstream because the admin listed it in ``extra_headers``.
     """
     if user_api_key_auth is not None and user_api_key_auth.mcp_forwards_caller_authorization:
-        is_authorized_forward_target: Final = (
+        if is_legacy_upstream_delegate(mcp_server):
+            return False
+        if (
             is_forward_authorized_token_server(mcp_server)
             and mcp_server.server_id in user_api_key_auth.mcp_authorized_forward_server_ids
-        )
-        if is_legacy_upstream_delegate(mcp_server) or is_authorized_forward_target:
+        ):
             # Defense in depth: never forward a LiteLLM virtual key (sk-...) upstream.
             auth_header: Final = _raw_header_value(raw_headers, "authorization")
             return bool(auth_header and strip_auth_scheme(auth_header, "Bearer").startswith(LITELLM_VIRTUAL_KEY_PREFIX))
@@ -3996,6 +3997,16 @@ class MCPServerManager:
         resource_server_ids: Final = user_api_key_auth.mcp_session_resource_server_ids
         return None if resource_server_ids is None else frozenset(resource_server_ids)
 
+    @staticmethod
+    def _authorized_forward_server_scope(user_api_key_auth: UserAPIKeyAuth | None) -> frozenset[str] | None:
+        if (
+            user_api_key_auth is not None
+            and user_api_key_auth.mcp_forwards_caller_authorization
+            and user_api_key_auth.mcp_authorized_forward_server_ids
+        ):
+            return frozenset(user_api_key_auth.mcp_authorized_forward_server_ids)
+        return None
+
     async def get_allowed_mcp_servers(
         self,
         user_api_key_auth: UserAPIKeyAuth | None = None,
@@ -4011,9 +4022,15 @@ class MCPServerManager:
         2. If admin, not bound to a real team, and no object_permission, return all servers
         3. Otherwise, use standard permission checks
         """
+        forward_scope: Final = MCPServerManager._authorized_forward_server_scope(user_api_key_auth)
         if managed_agent_policy(user_api_key_auth) is not None:
             managed: Final = await MCPRequestHandler.get_allowed_mcp_servers(user_api_key_auth)
-            return managed if access is None else [server for server in managed if server in access.server_ids]
+            return [
+                server
+                for server in managed
+                if (access is None or server in access.server_ids)
+                and (forward_scope is None or server in forward_scope)
+            ]
 
         from litellm.proxy.proxy_server import general_settings as proxy_general_settings
 
@@ -4109,13 +4126,6 @@ class MCPServerManager:
             if len(combined_servers) == 0:
                 verbose_logger.debug("No allowed MCP Servers found for user api key auth.")
             scope = MCPServerManager._admitted_session_resource_scope(user_api_key_auth)
-            forward_scope: Final = (
-                frozenset(user_api_key_auth.mcp_authorized_forward_server_ids)
-                if user_api_key_auth is not None
-                and user_api_key_auth.mcp_forwards_caller_authorization
-                and user_api_key_auth.mcp_authorized_forward_server_ids
-                else None
-            )
             return [
                 server_id
                 for server_id in combined_servers
@@ -4127,19 +4137,12 @@ class MCPServerManager:
                 "grants may be dropped. Falling back to global and submitted servers."
             )
             scope = MCPServerManager._admitted_session_resource_scope(user_api_key_auth)
-            forward_scope_fallback: Final = (
-                frozenset(user_api_key_auth.mcp_authorized_forward_server_ids)
-                if user_api_key_auth is not None
-                and user_api_key_auth.mcp_forwards_caller_authorization
-                and user_api_key_auth.mcp_authorized_forward_server_ids
-                else None
-            )
             return [
                 server_id
                 for server_id in dict.fromkeys(allow_all_server_ids + submitted_server_ids)
                 if not explicit_grants_only
                 and (scope is None or server_id in scope)
-                and (forward_scope_fallback is None or server_id in forward_scope_fallback)
+                and (forward_scope is None or server_id in forward_scope)
             ]
 
     @with_service_target(MCP_SERVERS_TARGET)
