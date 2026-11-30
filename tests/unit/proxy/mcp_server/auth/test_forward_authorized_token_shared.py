@@ -298,8 +298,8 @@ class TestSharedMcpAudienceFiltering:
             accepted_audiences=[" api://shared-mcp "],
         )
         registry: Final = {internal_srv.server_id: internal_srv, public_srv.server_id: public_srv}
+        token: Final = _fake_jwt({"aud": "api://shared-mcp"})
         with (
-            patch.object(MCPRequestHandler, "_unverified_jwt_audiences", return_value=frozenset({"api://shared-mcp"})),
             patch(
                 "litellm.proxy.mcp_server.mcp_server_manager.global_mcp_server_manager.get_registry",
                 return_value=registry,
@@ -313,13 +313,13 @@ class TestSharedMcpAudienceFiltering:
                 path="/mcp",
                 mcp_servers=None,
                 client_ip="203.0.113.10",
-                authorization_value="Bearer fake.jwt.token",
+                authorization_value=f"Bearer {token}",
             )
             internal_targets: Final = MCPRequestHandler._forward_authorized_token_targets(
                 path="/mcp",
                 mcp_servers=None,
                 client_ip="10.0.0.5",
-                authorization_value="Bearer fake.jwt.token",
+                authorization_value=f"Bearer {token}",
             )
         assert [s.server_id for s in external_targets] == ["srv-public"]
         assert {s.server_id for s in internal_targets} == {"srv-internal", "srv-public"}

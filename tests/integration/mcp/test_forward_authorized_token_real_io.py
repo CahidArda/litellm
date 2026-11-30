@@ -48,7 +48,7 @@ class _LocalJwksAndEchoServers:
             def log_message(self, format: str, *args: object) -> None:
                 return
 
-        recorded = self.upstream_requests
+        recorded: Final = self.upstream_requests
 
         class _EchoMcpHandler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
@@ -115,7 +115,7 @@ def _make_request(path: str, headers: dict[str, str]) -> Request:
 
 @pytest.fixture(scope="module")
 def local_servers() -> _LocalJwksAndEchoServers:
-    servers = _LocalJwksAndEchoServers()
+    servers: Final = _LocalJwksAndEchoServers()
     try:
         yield servers
     finally:
@@ -138,11 +138,11 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
         audience: list[str] | None = None,
         **_kwargs: object,
     ) -> dict[str, object]:
-        jwks_resp = httpx.get(local_servers.jwks_url, timeout=5.0)
+        jwks_resp: Final = httpx.get(local_servers.jwks_url, timeout=5.0)
         assert jwks_resp.status_code == 200
-        jwk_key = pyjwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(jwks_resp.json()["keys"][0]))
+        jwk_key: Final = pyjwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(jwks_resp.json()["keys"][0]))
         try:
-            claims = pyjwt.decode(
+            claims: Final = pyjwt.decode(
                 token,
                 jwk_key,
                 algorithms=["RS256"],
@@ -207,7 +207,7 @@ async def test_real_jwks_and_echo_upstream_roundtrip_and_isolation(local_servers
         )
 
         for method in ("initialize", "tools/list", "tools/call"):
-            resp = httpx.post(
+            resp: Final = httpx.post(
                 local_servers.echo_url,
                 headers={"Authorization": f"Bearer {valid_jwt}"},
                 json={"jsonrpc": "2.0", "id": 1, "method": method},
