@@ -1357,27 +1357,15 @@ class MCPRequestHandler:
             request=request, token=token, user_custom_auth=proxy_server_module.user_custom_auth
         )
         if isinstance(custom_auth_result, str):
-            # Custom auth substituted a bare LiteLLM key: authenticate directly without re-parsing
-            # headers or re-invoking custom auth, run post-auth route/common checks, and NEVER
-            # forward the caller's token upstream.
-            replaced_auth: Final = await user_api_key_auth_module.user_api_key_auth_builder(
+            # Custom auth substituted a bare LiteLLM key: run the full auth/authorization
+            # pipeline without re-parsing inbound headers or re-invoking custom auth, and
+            # NEVER forward the caller's token upstream.
+            return await user_api_key_auth_module.authenticate_custom_auth_replacement_key(
                 request=request,
                 api_key=custom_auth_result,
-                azure_api_key_header=None,
-                anthropic_api_key_header=None,
-                google_ai_studio_api_key_header=None,
-                azure_apim_header=None,
                 request_data=request_data,
-                custom_auth_replacement_key=custom_auth_result,
+                route=route,
             )
-            authorized_replacement: Final = await user_api_key_auth_module.authorize_authenticated_request(
-                replaced_auth,
-                request,
-                request_data,
-                route,
-                custom_auth_result,
-            )
-            return authorized_replacement or replaced_auth
 
         audience_override: Final = MCPRequestHandler._resolve_forward_authorized_token_audiences(targets)
         litellm_jwtauth: Final = proxy_server_module.litellm_jwtauth
