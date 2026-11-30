@@ -571,7 +571,7 @@ class TestRestEndpointsForwardAuthorizedToken:
                 new=AsyncMock(return_value="sk-test-substituted"),
             ),
             patch("litellm.proxy.proxy_server.user_custom_auth", AsyncMock()),
-            patch("litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.user_api_key_auth", new=mock_key_auth),
+            patch("litellm.proxy.auth.user_api_key_auth.user_api_key_auth_builder", new=mock_key_auth),
         ):
             auth = await MCPRequestHandler.admit_forward_authorized_token_bearer(
                 authorization_value="Bearer fake.jwt.token",
@@ -582,7 +582,16 @@ class TestRestEndpointsForwardAuthorizedToken:
             )
         assert auth is substituted_auth
         assert auth.mcp_forwards_caller_authorization is False
-        mock_key_auth.assert_awaited_once_with(api_key="sk-test-substituted", request=request)
+        mock_key_auth.assert_awaited_once_with(
+            request=request,
+            api_key="sk-test-substituted",
+            azure_api_key_header=None,
+            anthropic_api_key_header=None,
+            google_ai_studio_api_key_header=None,
+            azure_apim_header=None,
+            request_data={},
+            custom_auth_replacement_key="sk-test-substituted",
+        )
 
     @pytest.mark.asyncio
     async def test_virtual_key_claim_field_rejected_with_accepted_audiences(self) -> None:

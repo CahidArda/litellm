@@ -2073,6 +2073,8 @@ async def user_api_key_auth_builder(
     request_data: dict[str, object],
     custom_litellm_key_header: str | None = None,
     defer_team_checks: bool = False,
+    *,
+    custom_auth_replacement_key: str | None = None,
 ) -> UserAPIKeyAuth:
     from litellm.proxy.proxy_server import (
         general_settings,
@@ -2096,24 +2098,27 @@ async def user_api_key_auth_builder(
                     defer_team_checks=defer_team_checks,
                 )
             pass_through_endpoints: Final[list[dict] | None] = general_settings.get("pass_through_endpoints", None)
-            ## CHECK IF X-LITELM-API-KEY IS PASSED IN - supercedes Authorization header
-            api_key, passed_in_key = get_api_key(
-                custom_litellm_key_header=custom_litellm_key_header,
-                api_key=api_key,
-                azure_api_key_header=azure_api_key_header,
-                anthropic_api_key_header=anthropic_api_key_header,
-                google_ai_studio_api_key_header=google_ai_studio_api_key_header,
-                azure_apim_header=azure_apim_header,
-                pass_through_endpoints=pass_through_endpoints,
-                route=route,
-                request=request,
-            )
-            custom_litellm_key_header_name: Final = general_settings.get("litellm_key_header_name")
-            if custom_litellm_key_header_name is not None and custom_litellm_key_header_name in request.headers:
-                api_key = get_api_key_from_custom_header(
+            if custom_auth_replacement_key is not None:
+                api_key = custom_auth_replacement_key  # rebind-ok: caller already ran custom auth and got a bare key
+            else:
+                ## CHECK IF X-LITELM-API-KEY IS PASSED IN - supercedes Authorization header
+                api_key, passed_in_key = get_api_key(
+                    custom_litellm_key_header=custom_litellm_key_header,
+                    api_key=api_key,
+                    azure_api_key_header=azure_api_key_header,
+                    anthropic_api_key_header=anthropic_api_key_header,
+                    google_ai_studio_api_key_header=google_ai_studio_api_key_header,
+                    azure_apim_header=azure_apim_header,
+                    pass_through_endpoints=pass_through_endpoints,
+                    route=route,
                     request=request,
-                    custom_litellm_key_header_name=custom_litellm_key_header_name,
                 )
+                custom_litellm_key_header_name: Final = general_settings.get("litellm_key_header_name")
+                if custom_litellm_key_header_name is not None and custom_litellm_key_header_name in request.headers:
+                    api_key = get_api_key_from_custom_header(
+                        request=request,
+                        custom_litellm_key_header_name=custom_litellm_key_header_name,
+                    )
 
             if open_telemetry_logger is not None:
                 # Reuse the span created by user_api_key_auth (before body parse)
@@ -2124,9 +2129,13 @@ async def user_api_key_auth_builder(
 
             settings: Final = core.proxy_settings()
             custom: Final = (
-                await _custom_auth(request, api_key, user_custom_auth)
-                if enterprise_custom_auth is not None or user_custom_auth is not None
-                else None
+                custom_auth_replacement_key
+                if custom_auth_replacement_key is not None
+                else (
+                    await _custom_auth(request, api_key, user_custom_auth)
+                    if enterprise_custom_auth is not None or user_custom_auth is not None
+                    else None
+                )
             )
         if isinstance(custom, UserAPIKeyAuth):
             return await _custom_auth_identity(custom, request, request_data, route, parent_otel_span)
