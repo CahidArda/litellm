@@ -2035,6 +2035,10 @@ async def _custom_auth_identity(
     return validated
 
 
+custom_auth: Final = _custom_auth
+custom_auth_identity: Final = _custom_auth_identity
+
+
 async def _core_outcome(
     path: "RustPlan",
     auth_request: core.AuthRequest,
