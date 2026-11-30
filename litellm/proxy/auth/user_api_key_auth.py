@@ -3230,9 +3230,6 @@ async def _authorize_authenticated_request(
     return (recovered or billing_auth) if billing_auth is not user_api_key_auth_obj else recovered
 
 
-authorize_authenticated_request: Final = _authorize_authenticated_request
-
-
 async def _authorize_authenticated_request_checks(
     user_api_key_auth_obj: UserAPIKeyAuth,
     request: Request,
@@ -3548,34 +3545,20 @@ def _seed_request_user_id(
         verbose_proxy_logger.debug("OTel V2: request user id resolution failed: %s", exc)
 
 
-@tracer.wrap()
-async def user_api_key_auth(
+async def _authenticate_and_finalize_request(
+    *,
     request: Request,
-    api_key: str = fastapi.Security(api_key_header),
-    azure_api_key_header: str | None = fastapi.Security(azure_api_key_header),
-    anthropic_api_key_header: str | None = fastapi.Security(anthropic_api_key_header),
-    google_ai_studio_api_key_header: str | None = fastapi.Security(google_ai_studio_api_key_header),
-    azure_apim_header: str | None = fastapi.Security(azure_apim_header),
-    custom_litellm_key_header: str | None = fastapi.Security(custom_litellm_key_header),
+    api_key: str,
+    azure_api_key_header: str | None,
+    anthropic_api_key_header: str | None,
+    google_ai_studio_api_key_header: str | None,
+    azure_apim_header: str | None,
+    request_data: dict[str, object],  # mutable-ok: common checks update the ASGI body cache
+    route: str,
+    custom_litellm_key_header: str | None = None,
+    body_parse_exception: ProxyException | None = None,
+    custom_auth_replacement_key: str | None = None,
 ) -> UserAPIKeyAuth:
-    """
-    Parent function to authenticate user api key / jwt token.
-    """
-
-    # Create the SERVER span and stash it on request.state BEFORE reading the
-    # body. _read_request_body can raise ProxyException for malformed JSON;
-    # without this, that path leaves no span for the exception handler to
-    # close, and the trace never reaches the backend.
-    _ensure_parent_otel_span_on_request_state(request)
-
-    route: Final[str] = get_request_route(request=request)
-    await _reject_from_headers_before_reading_body(
-        request=request, api_key=api_key, custom_litellm_key_header=custom_litellm_key_header, route=route
-    )
-    request_data, body_parse_exception = await _read_request_body_deferring_parse_failure(request=request)
-    phase_event("litellm.request.body_parsed")
-    ## CHECK IF ROUTE IS ALLOWED
-
     # Run the whole auth phase inside a live ``auth`` span so the DB lookups it
     # triggers (key/user/team object reads) nest under it instead of flattening
     # onto the server span, and name every cache read in it an auth-object read.
@@ -3596,6 +3579,7 @@ async def user_api_key_auth(
                 request_data=request_data,
                 custom_litellm_key_header=custom_litellm_key_header,
                 defer_team_checks=True,
+                custom_auth_replacement_key=custom_auth_replacement_key,
             )
         except Exception:
             # The body was read first, so a caller who sent both a malformed body and
@@ -3669,6 +3653,70 @@ async def user_api_key_auth(
         verbose_proxy_logger.warning("Principal projection at auth seam failed (non-fatal): %s", e)
 
     return user_api_key_auth_obj
+
+
+async def authenticate_custom_auth_replacement_key(
+    *,
+    request: Request,
+    api_key: str,
+    request_data: dict[str, object],  # mutable-ok: common checks update the ASGI body cache
+    route: str,
+) -> UserAPIKeyAuth:
+    """Authenticate and authorize a bare LiteLLM key substituted by enterprise custom auth."""
+    _ensure_parent_otel_span_on_request_state(request)
+    return await _authenticate_and_finalize_request(
+        request=request,
+        api_key=api_key,
+        azure_api_key_header=None,
+        anthropic_api_key_header=None,
+        google_ai_studio_api_key_header=None,
+        azure_apim_header=None,
+        request_data=request_data,
+        route=route,
+        custom_auth_replacement_key=api_key,
+    )
+
+
+@tracer.wrap()
+async def user_api_key_auth(
+    request: Request,
+    api_key: str = fastapi.Security(api_key_header),
+    azure_api_key_header: str | None = fastapi.Security(azure_api_key_header),
+    anthropic_api_key_header: str | None = fastapi.Security(anthropic_api_key_header),
+    google_ai_studio_api_key_header: str | None = fastapi.Security(google_ai_studio_api_key_header),
+    azure_apim_header: str | None = fastapi.Security(azure_apim_header),
+    custom_litellm_key_header: str | None = fastapi.Security(custom_litellm_key_header),
+) -> UserAPIKeyAuth:
+    """
+    Parent function to authenticate user api key / jwt token.
+    """
+
+    # Create the SERVER span and stash it on request.state BEFORE reading the
+    # body. _read_request_body can raise ProxyException for malformed JSON;
+    # without this, that path leaves no span for the exception handler to
+    # close, and the trace never reaches the backend.
+    _ensure_parent_otel_span_on_request_state(request)
+
+    route: Final[str] = get_request_route(request=request)
+    await _reject_from_headers_before_reading_body(
+        request=request, api_key=api_key, custom_litellm_key_header=custom_litellm_key_header, route=route
+    )
+    request_data, body_parse_exception = await _read_request_body_deferring_parse_failure(request=request)
+    phase_event("litellm.request.body_parsed")
+    ## CHECK IF ROUTE IS ALLOWED
+
+    return await _authenticate_and_finalize_request(
+        request=request,
+        api_key=api_key,
+        azure_api_key_header=azure_api_key_header,
+        anthropic_api_key_header=anthropic_api_key_header,
+        google_ai_studio_api_key_header=google_ai_studio_api_key_header,
+        azure_apim_header=azure_apim_header,
+        request_data=request_data,
+        route=route,
+        custom_litellm_key_header=custom_litellm_key_header,
+        body_parse_exception=body_parse_exception,
+    )
 
 
 async def return_user_api_key_auth_obj(
