@@ -98,7 +98,7 @@ class TestForwardAuthorizedTokenHelpers:
 
     def test_enforce_required_scopes_passes_when_present(self) -> None:
         server = _make_server(required_scopes=["Mcp.Invoke"], scopes_jwt_field="roles")
-        MCPRequestHandler._enforce_required_scopes(server, {"roles": ["Mcp.Invoke", "Other"]})
+        assert MCPRequestHandler._enforce_required_scopes(server, {"roles": ["Mcp.Invoke", "Other"]}) is None
 
     def test_enforce_required_scopes_raises_403_insufficient_scope(self) -> None:
         server = _make_server(required_scopes=["Mcp.Read", "Mcp.Invoke"], scopes_jwt_field="roles")
@@ -109,7 +109,7 @@ class TestForwardAuthorizedTokenHelpers:
         assert exc_info.value.detail["error"] == "insufficient_scope"
         assert "Mcp.Invoke" in exc_info.value.detail["error_description"]
 
-    def test_resolve_audiences_intersects_configured_targets(self) -> None:
+    def test_resolve_audiences_unions_configured_targets(self) -> None:
         s1 = _make_server(server_id="s1", accepted_audiences=["api://shared", "api://s1"])
         s2 = _make_server(server_id="s2", accepted_audiences=["api://shared", "api://s2"])
         s3 = _make_server(server_id="s3", accepted_audiences=["api://other"])
@@ -117,8 +117,24 @@ class TestForwardAuthorizedTokenHelpers:
 
         assert MCPRequestHandler._resolve_forward_authorized_token_audiences([s_none]) is None
         assert MCPRequestHandler._resolve_forward_authorized_token_audiences([s1]) == ["api://shared", "api://s1"]
-        assert MCPRequestHandler._resolve_forward_authorized_token_audiences([s1, s2]) == ["api://shared"]
-        assert MCPRequestHandler._resolve_forward_authorized_token_audiences([s1, s3]) == []
+        assert MCPRequestHandler._resolve_forward_authorized_token_audiences([s1, s2]) == [
+            "api://shared",
+            "api://s1",
+            "api://s2",
+        ]
+        assert MCPRequestHandler._resolve_forward_authorized_token_audiences([s1, s3]) == [
+            "api://shared",
+            "api://s1",
+            "api://other",
+        ]
+
+    def test_enforce_target_audiences_accepts_multi_aud_and_rejects_partial(self) -> None:
+        s1 = _make_server(server_id="s1", accepted_audiences=["api://a"])
+        s2 = _make_server(server_id="s2", accepted_audiences=["api://b"])
+        assert MCPRequestHandler._enforce_target_audiences([s1, s2], {"aud": ["api://a", "api://b"]}) is None
+        with pytest.raises(HTTPException) as exc_info:
+            MCPRequestHandler._enforce_target_audiences([s1, s2], {"aud": ["api://a"]})
+        assert exc_info.value.status_code == 401
 
 
 class TestForwardAuthorizedTokenAdmission:
@@ -217,7 +233,7 @@ class TestForwardAuthorizedTokenAdmission:
         jwt_token = "fake.jwt.token"
         request = _make_request(headers={"Authorization": f"Bearer {jwt_token}"})
         fake_auth = UserAPIKeyAuth(user_id="agent-1")
-        fake_result = {"jwt_claims": {"sub": "agent-1", "roles": ["Mcp.Read"]}}
+        fake_result = {"jwt_claims": {"sub": "agent-1", "aud": "api://att-billing-mcp", "roles": ["Mcp.Read"]}}
 
         with (
             patch(
@@ -500,3 +516,124 @@ class TestRestEndpointsForwardAuthorizedToken:
             )
         assert captured["data"] == {"method": "initialize"}
         assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_pre_db_read_auth_checks_enforced_before_jwt_admission(self) -> None:
+        server = _make_server(forward_authorized_token=True, accepted_audiences=["api://att-billing-mcp"])
+        request = _make_request(headers={"Authorization": "Bearer fake.jwt.token"})
+        mock_authorize = AsyncMock()
+        with (
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp._bearer_is_litellm_credential",
+                AsyncMock(return_value=False),
+            ),
+            patch("litellm.proxy.auth.jwt.is_jwt", return_value=True),
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.read_request_body",
+                new=AsyncMock(return_value={}),
+            ),
+            patch(
+                "litellm.proxy.auth.user_api_key_auth.pre_db_read_auth_checks",
+                new=AsyncMock(side_effect=HTTPException(status_code=403, detail="IP not allowed")),
+            ),
+            patch("litellm.proxy.auth.jwt.authorize", new=mock_authorize),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await MCPRequestHandler.admit_forward_authorized_token_bearer(
+                authorization_value="Bearer fake.jwt.token",
+                litellm_api_key="",
+                targets=(server,),
+                request=request,
+                route="/mcp/billing",
+            )
+        assert exc_info.value.status_code == 403
+        assert mock_authorize.await_count == 0
+
+    @pytest.mark.asyncio
+    async def test_custom_auth_string_key_substitution_delegates_without_forwarding(self) -> None:
+        server = _make_server(forward_authorized_token=True, accepted_audiences=["api://att-billing-mcp"])
+        request = _make_request(headers={"Authorization": "Bearer fake.jwt.token"})
+        substituted_auth = UserAPIKeyAuth(api_key="sk-test-substituted", user_id="u1")
+        mock_key_auth = AsyncMock(return_value=substituted_auth)
+        with (
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp._bearer_is_litellm_credential",
+                AsyncMock(return_value=False),
+            ),
+            patch("litellm.proxy.auth.jwt.is_jwt", return_value=True),
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.read_request_body",
+                new=AsyncMock(return_value={}),
+            ),
+            patch("litellm.proxy.auth.user_api_key_auth.pre_db_read_auth_checks", new=AsyncMock()),
+            patch(
+                "litellm.proxy.auth.user_api_key_auth.custom_auth",
+                new=AsyncMock(return_value="sk-test-substituted"),
+            ),
+            patch("litellm.proxy.proxy_server.user_custom_auth", AsyncMock()),
+            patch("litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.user_api_key_auth", new=mock_key_auth),
+        ):
+            auth = await MCPRequestHandler.admit_forward_authorized_token_bearer(
+                authorization_value="Bearer fake.jwt.token",
+                litellm_api_key="",
+                targets=(server,),
+                request=request,
+                route="/mcp/billing",
+            )
+        assert auth is substituted_auth
+        assert auth.mcp_forwards_caller_authorization is False
+        mock_key_auth.assert_awaited_once_with(api_key="sk-test-substituted", request=request)
+
+    @pytest.mark.asyncio
+    async def test_virtual_key_claim_field_rejected_with_accepted_audiences(self) -> None:
+        from litellm.proxy._types import LiteLLM_JWTAuth
+
+        server = _make_server(forward_authorized_token=True, accepted_audiences=["api://att-billing-mcp"])
+        request = _make_request(headers={"Authorization": "Bearer fake.jwt.token"})
+        fake_result = {"jwt_claims": {"sub": "agent-1", "aud": "api://att-billing-mcp", "azp": "client-1"}}
+        with (
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp._bearer_is_litellm_credential",
+                AsyncMock(return_value=False),
+            ),
+            patch("litellm.proxy.auth.jwt.is_jwt", return_value=True),
+            patch(
+                "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp.read_request_body",
+                new=AsyncMock(return_value={}),
+            ),
+            patch("litellm.proxy.auth.user_api_key_auth.pre_db_read_auth_checks", new=AsyncMock()),
+            patch("litellm.proxy.auth.jwt.authorize", new=AsyncMock(return_value=fake_result)),
+            patch(
+                "litellm.proxy.proxy_server.litellm_jwtauth",
+                LiteLLM_JWTAuth(virtual_key_claim_field="azp"),
+            ),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await MCPRequestHandler.admit_forward_authorized_token_bearer(
+                authorization_value="Bearer fake.jwt.token",
+                litellm_api_key="",
+                targets=(server,),
+                request=request,
+                route="/mcp/billing",
+            )
+        assert exc_info.value.status_code == 403
+
+    def test_legacy_delegate_preserves_sk_prefixed_upstream_token(self) -> None:
+        legacy_server = MCPServer(
+            server_id="legacy-1",
+            name="legacy",
+            url="https://legacy.example/mcp",
+            transport=MCPTransport.http,
+            auth_type=MCPAuth.oauth2,
+            oauth2_flow="authorization_code",
+            delegate_auth_to_upstream=True,
+        )
+        auth = UserAPIKeyAuth().model_copy(update={"mcp_forwards_caller_authorization": True})
+        assert (
+            should_strip_caller_authorization(
+                mcp_server=legacy_server,
+                raw_headers={"authorization": "Bearer sk-upstream-third-party"},
+                user_api_key_auth=auth,
+            )
+            is False
+        )

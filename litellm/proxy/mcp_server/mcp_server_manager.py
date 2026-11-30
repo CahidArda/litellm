@@ -1314,11 +1314,12 @@ def should_strip_caller_authorization(
       the upstream because the admin listed it in ``extra_headers``.
     """
     if user_api_key_auth is not None and user_api_key_auth.mcp_forwards_caller_authorization:
-        is_authorized_forward_target: Final = (
+        if is_legacy_upstream_delegate(mcp_server):
+            return False
+        if (
             is_forward_authorized_token_server(mcp_server)
             and mcp_server.server_id in user_api_key_auth.mcp_authorized_forward_server_ids
-        )
-        if is_legacy_upstream_delegate(mcp_server) or is_authorized_forward_target:
+        ):
             # Defense in depth: never forward a LiteLLM virtual key (sk-...) upstream.
             auth_header: Final = _raw_header_value(raw_headers, "authorization")
             return bool(auth_header and strip_auth_scheme(auth_header, "Bearer").startswith(LITELLM_VIRTUAL_KEY_PREFIX))
