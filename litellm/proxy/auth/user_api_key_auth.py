@@ -3230,6 +3230,9 @@ async def _authorize_authenticated_request(
     return (recovered or billing_auth) if billing_auth is not user_api_key_auth_obj else recovered
 
 
+authorize_authenticated_request: Final = _authorize_authenticated_request
+
+
 async def _authorize_authenticated_request_checks(
     user_api_key_auth_obj: UserAPIKeyAuth,
     request: Request,

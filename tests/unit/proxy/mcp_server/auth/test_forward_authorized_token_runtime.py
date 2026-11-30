@@ -555,6 +555,7 @@ class TestRestEndpointsForwardAuthorizedToken:
         request = _make_request(headers={"Authorization": "Bearer fake.jwt.token"})
         substituted_auth = UserAPIKeyAuth(api_key="sk-test-substituted", user_id="u1")
         mock_key_auth = AsyncMock(return_value=substituted_auth)
+        mock_authorize_req = AsyncMock(return_value=None)
         with (
             patch(
                 "litellm.proxy.mcp_server.auth.user_api_key_auth_mcp._bearer_is_litellm_credential",
@@ -572,6 +573,7 @@ class TestRestEndpointsForwardAuthorizedToken:
             ),
             patch("litellm.proxy.proxy_server.user_custom_auth", AsyncMock()),
             patch("litellm.proxy.auth.user_api_key_auth.user_api_key_auth_builder", new=mock_key_auth),
+            patch("litellm.proxy.auth.user_api_key_auth.authorize_authenticated_request", new=mock_authorize_req),
         ):
             auth = await MCPRequestHandler.admit_forward_authorized_token_bearer(
                 authorization_value="Bearer fake.jwt.token",
@@ -591,6 +593,13 @@ class TestRestEndpointsForwardAuthorizedToken:
             azure_apim_header=None,
             request_data={},
             custom_auth_replacement_key="sk-test-substituted",
+        )
+        mock_authorize_req.assert_awaited_once_with(
+            substituted_auth,
+            request,
+            {},
+            "/mcp/billing",
+            "sk-test-substituted",
         )
 
     @pytest.mark.asyncio
